@@ -978,9 +978,21 @@ static __global__ void mul_mat_vec_q_moe(
         }
     }
 
-    // Write results
+    // Write results, patched to Avoid dynamically indexed local-array access (potential register spills).
     if (threadIdx.x < c_rows_per_block && (c_rows_per_block == 1 || uint32_t(row0 + threadIdx.x) < nrows_x)) {
-        float result = tmp[threadIdx.x];
+
+        /////// Replaces:
+        // float result = tmp[threadIdx.x];
+        float result = tmp[0];
+
+        #pragma unroll
+        for (int i = 1; i < c_rows_per_block; ++i) {
+            if (threadIdx.x == i) {
+                result = tmp[i];
+            }
+        }
+        ///////
+
         if constexpr (has_fusion) {
             const uint32_t bias_idx = channel_x*stride_channel_dst + row0 + threadIdx.x;
 
@@ -989,19 +1001,36 @@ static __global__ void mul_mat_vec_q_moe(
                     result *= x_scale[channel_x];
                 }
             }
+
             if (x_bias) {
                 result += x_bias[bias_idx];
             }
+
             if (use_gate) {
-                float gate_value = tmp_gate[threadIdx.x];
+                
+                /////// Replaces:
+                // float gate_value = tmp_gate[threadIdx.x];
+                float gate_value = tmp_gate[0];
+
+                #pragma unroll
+                for (int i = 1; i < c_rows_per_block; ++i) {
+                    if (threadIdx.x == i) {
+                        gate_value = tmp_gate[i];
+                    }
+                }
+
+                ///////
+
                 if constexpr (type == GGML_TYPE_NVFP4) {
                     if (gate_scale) {
                         gate_value *= gate_scale[channel_x];
                     }
                 }
+
                 if (gate_bias) {
                     gate_value += gate_bias[bias_idx];
                 }
+
                 switch (active_glu) {
                     case GGML_GLU_OP_SWIGLU:
                         result *= ggml_cuda_op_silu_single(gate_value);
@@ -1021,6 +1050,7 @@ static __global__ void mul_mat_vec_q_moe(
                 }
             }
         }
+
         dst[channel_dst*stride_channel_dst + token_idx*stride_col_dst + row0 + threadIdx.x] = result;
     }
 
